@@ -1,10 +1,7 @@
 ARG VARNISH_IMAGE=varnish:9.1.0
 
-# vmod_dynamic (DNS-based backends, used by plone-varnish & co.) is no longer
-# shipped in the official varnish 9 image, so build it against the same version.
 FROM ${VARNISH_IMAGE} AS vmod-dynamic
 
-# 9.1 branch of https://github.com/nigoroll/libvmod-dynamic
 ARG VMOD_DYNAMIC_COMMIT=4eba23942b618826109db7e5cb880d950f8d6e39
 
 USER root
@@ -15,23 +12,19 @@ RUN apt-get update \
       autoconf automake ca-certificates curl gcc libtool make pkg-config python3-docutils \
  && SKIP_CHECK=1 install-vmod "https://github.com/nigoroll/libvmod-dynamic/archive/${VMOD_DYNAMIC_COMMIT}.tar.gz"
 
-
 FROM ${VARNISH_IMAGE}
 
-LABEL maintainer="EEA: IDM2 A-Team <eea-edw-a-team-alerts@googlegroups.com>"
+LABEL org.opencontainers.image.authors="EEA: IDM2 A-Team <eea-edw-a-team-alerts@googlegroups.com>" \
+      org.opencontainers.image.source="https://github.com/eea/eea.docker.varnish"
 
 COPY --from=vmod-dynamic /usr/lib/varnish/vmods/libvmod_dynamic.so /usr/lib/varnish/vmods/
+COPY --chmod=0755 src/*.sh /
 
-COPY src/*.sh  /
+ENV VARNISH_HTTP_PORT=6081
 
-USER root
+USER 1000:1000
 
-# cron is needed by AUTOKILL_CRON (the debian based varnish 9 image does not ship it)
-RUN apt-get update \
- && apt-get install -y --no-install-recommends cron \
- && rm -rf /var/lib/apt/lists/* \
- && chown -R varnish:varnish /etc/varnish \
- && touch /var/crontab.txt
+EXPOSE 6081 8443
 
 HEALTHCHECK --interval=1m --timeout=3s \
   CMD ["/docker-healthcheck.sh"]

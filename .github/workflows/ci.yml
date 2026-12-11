@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 9.x
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t eea-varnish:ci .
+
+      - name: Verify non-root read-only startup and VCL placeholder rendering
+        run: |
+          set -euo pipefail
+          IMAGE_USER="$(docker inspect --format '{{.Config.User}}' eea-varnish:ci)"
+          test "$IMAGE_USER" = "1000:1000"
+
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"; docker rm -f varnish-ci-smoke >/dev/null 2>&1 || true' EXIT
+          mkdir -p "$TMPD/varnish-lib" "$TMPD/tmp" "$TMPD/vcl"
+          chmod 0777 "$TMPD/varnish-lib" "$TMPD/tmp"
+          cat > "$TMPD/vcl/default.vcl" <<'EOF'
+          vcl 4.1;
+          import dynamic;
+          backend default none;
+          sub vcl_init {
+              new cluster = dynamic.director(port = "<VARNISH_BACKEND_PORT>", ttl = <VARNISH_DNS_TTL>);
+          }
+          sub vcl_recv {
+              set req.backend_hint = cluster.backend("<VARNISH_BACKEND>");
+          }
+          EOF
+
+          docker run -d --name varnish-ci-smoke \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -v "$TMPD/vcl:/varnish-config:ro" \
+            -v "$TMPD/varnish-lib:/var/lib/varnish" \
+            -v "$TMPD/tmp:/tmp" \
+            -e VARNISH_HTTP_PORT=8080 \
+            -e VARNISH_SIZE=64M \
+            -e VARNISH_BACKEND=127.0.0.1 \
+            -e VARNISH_BACKEND_PORT=9999 \
+            -e VARNISH_DNS_TTL=20s \
+            -e AUTOKILL_CRON="0 2 * * *" \
+            eea-varnish:ci
+
+          for i in $(seq 1 30); do
+            if docker exec varnish-ci-smoke /docker-healthcheck.sh; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs varnish-ci-smoke
+          exit 1
