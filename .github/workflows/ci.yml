@@ -25,9 +25,22 @@ jobs:
           test "$IMAGE_USER" = "1000:1000"
 
           TMPD="$(mktemp -d)"
-          trap 'rm -rf "$TMPD"; docker rm -f varnish-ci-smoke >/dev/null 2>&1 || true' EXIT
-          mkdir -p "$TMPD/varnish-lib" "$TMPD/tmp" "$TMPD/vcl"
-          chmod 0777 "$TMPD/varnish-lib" "$TMPD/tmp"
+          cleanup() {
+            docker rm -f varnish-ci-smoke >/dev/null 2>&1 || true
+            docker volume rm varnish-ci-lib varnish-ci-tmp >/dev/null 2>&1 || true
+            rm -rf "$TMPD"
+          }
+          trap cleanup EXIT
+
+          docker volume create varnish-ci-lib >/dev/null
+          docker volume create varnish-ci-tmp >/dev/null
+          docker run --rm --user 0:0 \
+            -v varnish-ci-lib:/var/lib/varnish \
+            -v varnish-ci-tmp:/tmp \
+            --entrypoint sh eea-varnish:ci \
+            -c 'chown 1000:1000 /var/lib/varnish /tmp'
+
+          mkdir -p "$TMPD/vcl"
           cat > "$TMPD/vcl/default.vcl" <<'EOF'
           vcl 4.1;
           import dynamic;
@@ -46,8 +59,8 @@ jobs:
             --cap-drop ALL \
             --security-opt no-new-privileges:true \
             -v "$TMPD/vcl:/varnish-config:ro" \
-            -v "$TMPD/varnish-lib:/var/lib/varnish" \
-            -v "$TMPD/tmp:/tmp" \
+            -v varnish-ci-lib:/var/lib/varnish \
+            -v varnish-ci-tmp:/tmp \
             -e VARNISH_HTTP_PORT=8080 \
             -e VARNISH_SIZE=64M \
             -e VARNISH_BACKEND=127.0.0.1 \
@@ -58,6 +71,8 @@ jobs:
 
           for i in $(seq 1 30); do
             if docker exec varnish-ci-smoke /docker-healthcheck.sh; then
+              docker exec varnish-ci-smoke grep -q 'cluster.backend("127.0.0.1")' /tmp/varnish/default.vcl
+              docker exec varnish-ci-smoke grep -q 'port = "9999", ttl = 20s' /tmp/varnish/default.vcl
               exit 0
             fi
             sleep 0.5
