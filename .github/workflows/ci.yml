@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 9.x
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t eea-varnish:ci .
+
+      - name: Verify non-root read-only startup and VCL placeholder rendering
+        run: |
+          set -euo pipefail
+          IMAGE_USER="$(docker inspect --format '{{.Config.User}}' eea-varnish:ci)"
+          test "$IMAGE_USER" = "1000:1000"
+
+          TMPD="$(mktemp -d)"
+          cleanup() {
+            docker rm -f varnish-ci-smoke >/dev/null 2>&1 || true
+            docker volume rm varnish-ci-lib varnish-ci-tmp >/dev/null 2>&1 || true
+            rm -rf "$TMPD"
+          }
+          trap cleanup EXIT
+
+          docker volume create varnish-ci-lib >/dev/null
+          docker volume create varnish-ci-tmp >/dev/null
+          docker run --rm --user 0:0 \
+            -v varnish-ci-lib:/var/lib/varnish \
+            -v varnish-ci-tmp:/tmp \
+            --entrypoint sh eea-varnish:ci \
+            -c 'chown 1000:1000 /var/lib/varnish /tmp'
+
+          mkdir -p "$TMPD/vcl"
+          cat > "$TMPD/vcl/default.vcl" <<'EOF'
+          vcl 4.1;
+          import dynamic;
+          backend default none;
+          sub vcl_init {
+              new cluster = dynamic.director(port = "<VARNISH_BACKEND_PORT>", ttl = <VARNISH_DNS_TTL>);
+          }
+          sub vcl_recv {
+              set req.backend_hint = cluster.backend("<VARNISH_BACKEND>");
+          }
+          EOF
+
+          docker run -d --name varnish-ci-smoke \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -v "$TMPD/vcl:/varnish-config:ro" \
+            -v varnish-ci-lib:/var/lib/varnish \
+            -v varnish-ci-tmp:/tmp \
+            -e VARNISH_HTTP_PORT=8080 \
+            -e VARNISH_SIZE=64M \
+            -e VARNISH_BACKEND=127.0.0.1 \
+            -e VARNISH_BACKEND_PORT=9999 \
+            -e VARNISH_DNS_TTL=20s \
+            -e AUTOKILL_CRON="0 2 * * *" \
+            eea-varnish:ci
+
+          for i in $(seq 1 30); do
+            if docker exec varnish-ci-smoke /docker-healthcheck.sh; then
+              docker exec varnish-ci-smoke grep -q 'cluster.backend("127.0.0.1")' /tmp/varnish/default.vcl
+              docker exec varnish-ci-smoke grep -q 'port = "9999", ttl = 20s' /tmp/varnish/default.vcl
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs varnish-ci-smoke
+          exit 1
