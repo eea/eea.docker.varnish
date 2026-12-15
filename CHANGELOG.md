@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-15 (9.1-2.0)
+- Run Varnish as non-root user `1000:1000` and support read-only root filesystems
+- Render VCL (`VARNISH_CFG_CONTENT`, `/varnish-config` templates, `VARNISH_*` placeholders) at startup into a writable directory (`VARNISH_WORK_DIR`, default `/tmp/varnish`, fallback `/var/lib/varnish/vcl`) instead of `/etc/varnish`
+- Add `VARNISH_WORK_DIR` and `VARNISH_VCL_FILE` variables; `VARNISH_SIZE` falls back to `CACHE_SIZE`
+- Deprecate/ignore `AUTOKILL_CRON` (no `cron` shipped in non-root image; schedule restarts externally)
+- Update OCI image labels (`org.opencontainers.image.authors`, `org.opencontainers.image.source`)
+- Add CI workflow smoke-testing non-root read-only startup and VCL placeholder rendering
+- Update documentation for non-root/read-only usage
+
 ## 2026-11-10 (9.1-1.0)
 - Upgrade to varnish 9.1.0
 - Add `vmod_dynamic` (no longer shipped in the official varnish 9 image), built from the libvmod-dynamic 9.1 branch
